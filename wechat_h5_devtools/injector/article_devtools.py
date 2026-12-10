@@ -231,28 +231,40 @@ class ArticleDevToolsEngine:
         except ImportError:
             return
 
-        for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+        for p in psutil.process_iter(['pid', 'name']):
             try:
                 name = (p.info['name'] or '').lower()
-                cmd = ' '.join(p.info['cmdline'] or [])
                 is_weixin = 'weixin.exe' in name or 'wechat.exe' in name
-                is_broker = 'wechatappex.exe' in name and '--type=renderer' not in cmd
-                if is_weixin or is_broker:
-                    pid = p.info['pid']
-                    if pid not in self.master_sessions:
-                        try:
-                            s = frida.attach(pid)
-                            sc = s.create_script(HOOK_MASTER_JS)
-                            sc.load()
-                            self.master_sessions[pid] = (s, sc)
-                            log_info(f"已为微信宿主主进程解除子进程沙箱隔离 (PID: {pid}, {name})")
-                        except Exception:
-                            pass
+                is_broker_cand = 'wechatappex.exe' in name
+                if is_weixin or is_broker_cand:
+                    is_broker = False
+                    if is_broker_cand:
+                        cmd = ' '.join(p.cmdline() or [])
+                        is_broker = '--type=renderer' not in cmd
+                    if is_weixin or is_broker:
+                        pid = p.info['pid']
+                        if pid not in self.master_sessions:
+                            try:
+                                s = frida.attach(pid)
+                                sc = s.create_script(HOOK_MASTER_JS)
+                                sc.load()
+                                self.master_sessions[pid] = (s, sc)
+                                log_info(f"已为微信宿主主进程解除子进程沙箱隔离 (PID: {pid}, {name})")
+                            except Exception:
+                                pass
             except Exception:
                 pass
 
     def run(self):
         """启动文章多 Tab 捕获与注入循环"""
+        if sys.platform != "win32":
+            log_warn("当前系统非 Windows，微信客户端底层内存调试模式仅支持 Windows 端微信 4.x。")
+            log_info("macOS / Linux 环境请使用全平台通用调试模式：")
+            log_info("  1. 网页调试网关: wx-h5 proxy --port 8899")
+            log_info("  2. 独立浏览器沙箱: wx-h5 open \"https://目标网址\" --sandbox")
+            log_info("  3. 全站源码提取与还原: wx-h5 dump / deobfuscate / restore / scan")
+            return
+
         try:
             import frida
         except ImportError:
@@ -279,12 +291,13 @@ class ArticleDevToolsEngine:
 
         # 检查并自动重置受沙箱保护的旧进程
         sandboxed_renderers = []
-        for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+        for p in psutil.process_iter(['pid', 'name']):
             try:
                 name = (p.info['name'] or '').lower()
-                cmd = ' '.join(p.info['cmdline'] or [])
-                if 'wechatappex' in name and '--no-sandbox' not in cmd:
-                    sandboxed_renderers.append(p)
+                if 'wechatappex' in name:
+                    cmd = ' '.join(p.cmdline() or [])
+                    if '--no-sandbox' not in cmd:
+                        sandboxed_renderers.append(p)
             except Exception:
                 pass
 
@@ -309,12 +322,13 @@ class ArticleDevToolsEngine:
 
                 # 1. 扫描当前所有活跃的文章渲染进程
                 current_pids = []
-                for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+                for p in psutil.process_iter(['pid', 'name']):
                     try:
                         name = p.info['name'] or ''
-                        cmd = ' '.join(p.info['cmdline'] or [])
-                        if 'wechatappex' in name.lower() and '--wmpf-render-type=7' in cmd:
-                            current_pids.append(p.info['pid'])
+                        if 'wechatappex' in name.lower():
+                            cmd = ' '.join(p.cmdline() or [])
+                            if '--wmpf-render-type=7' in cmd:
+                                current_pids.append(p.info['pid'])
                     except Exception:
                         pass
 

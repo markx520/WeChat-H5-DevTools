@@ -24,15 +24,14 @@ if __name__ == "__main__":
     except Exception:
         setup(
             name="wechat-h5-devtools",
-            version="1.2.1",
+            version="1.2.2",
             description="微信公众号与内嵌 H5 满血调试与逆向工程套件",
             license="CC-BY-NC-SA-4.0",
             packages=find_packages(),
             install_requires=read_requirements(),
             entry_points={
                 "console_scripts": [
-                    "wx-h5 = wechat_h5_devtools.cli:main",
-                    "wx-h5-mcp = wechat_h5_devtools.mcp.server:run_stdio_server"
+                    "wx-h5 = wechat_h5_devtools.cli:main"
                 ]
             },
             package_data={

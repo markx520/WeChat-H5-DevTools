@@ -165,10 +165,10 @@ wx-h5 gui
 | 命令 | 作用说明 | 常用参数与示例 |
 | :--- | :--- | :--- |
 | `wx-h5 gui` | 打开桌面图形操作界面 | `wx-h5 gui` |
-| `wx-h5 article` | 启动微信文章独立大屏审查 | `wx-h5 article` |
-| `wx-h5 proxy` | 启动文章右下角绿色调试按钮代理 | `wx-h5 proxy --port 8899` |
-| `wx-h5 browser` | 开启微信内直接按 F12 调试 | `wx-h5 browser` |
-| `wx-h5 open` | 启动小程序与原生内核调试通道 | `wx-h5 open`<br>`wx-h5 open <文章链接> --sandbox` (外部沙箱双开) |
+| `wx-h5 article` | 启动微信文章独立大屏审查 (Windows) | `wx-h5 article` |
+| `wx-h5 proxy` | 启动文章右下角绿色调试按钮代理 (全平台) | `wx-h5 proxy --port 8899` |
+| `wx-h5 browser` | 开启微信内直接按 F12 调试 (Windows) | `wx-h5 browser` |
+| `wx-h5 open` | 启动小程序与原生内核调试通道 | `wx-h5 open`<br>`wx-h5 open <文章链接> --sandbox` (全平台沙箱双开) |
 | `wx-h5 doctor` | 检查本机微信、浏览器与环境是否正常 | `wx-h5 doctor` |
 | `wx-h5 dump` | 抓取文章网页的全套前端文件 | `wx-h5 dump "https://..." -o ./site -d` |
 | `wx-h5 deobfuscate` | 批量解混淆前端 JavaScript 源码 | `wx-h5 deobfuscate ./site -a` |
@@ -229,7 +229,7 @@ wx-h5 gui
 
 <br>
 
-入群方式：微信扫码即可进群；若二维码失效，可添加作者微信 **`Sleep_Plan`** 并备注“DevTools 入群”。
+入群方式：由于微信群二维码 7 天会自动更新失效，若扫码提示过期，请直接添加作者微信 **`Sleep_Plan`** 并备注“DevTools 入群”即可拉群。
 
 </div>
 

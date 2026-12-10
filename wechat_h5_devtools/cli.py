@@ -17,24 +17,10 @@ from .extractor.api_analyzer import APIAnalyzer
 from .injector.kernel_cdp import run_cdp_engine, DEFAULT_DEBUG_PORT, DEFAULT_CDP_PORT
 
 @click.group(invoke_without_command=True)
-@click.version_option(version="1.2.1", prog_name="WeChat-H5-DevTools", message="%(prog)s v%(version)s")
+@click.version_option(version="1.2.2", prog_name="WeChat-H5-DevTools", message="%(prog)s v%(version)s")
 @click.pass_context
 def cli(ctx):
     """WeChat-H5-DevTools: 微信网页开发与调试工具箱"""
-    # 商业版权与 U验证 授权硬门禁保护 (避免被他人随意扩散导致封号)
-    public_commands = ["gui", "doctor", "status", "mcp", "targets"]
-    if ctx.invoked_subcommand and ctx.invoked_subcommand not in public_commands:
-        from .auth import auth_mgr
-        if not auth_mgr.is_authorized():
-            udid = auth_mgr.get_hardware_udid()
-            click.echo("=" * 60)
-            click.echo(" [未授权拦截] 当前电脑尚未完成 U验证 授权激活！")
-            click.echo(" 为避免本工具被泛滥传播导致微信风控封号，必须先激活后使用。")
-            click.echo(" 请先双击打开桌面客户端完成卡密激活或账号登录。")
-            click.echo(f" 本机专属机器码: {udid}")
-            click.echo("=" * 60)
-            sys.exit(1)
-
     if ctx.invoked_subcommand is None:
         print_banner()
         click.echo(ctx.get_help())
@@ -235,6 +221,12 @@ def browser_cmd(path, port, proxy_port):
 @click.option("--debug", is_flag=True, default=False, help="开启底层 Frida 细粒度跟踪与调试日志")
 def cdp_cmd(debug_port, cdp_port, version, no_hook, url, debug):
     print_banner()
+    if sys.platform != "win32" and not no_hook:
+        log_warn("当前系统非 Windows，微信客户端原生内核 CDP 通道仅支持 Windows 端微信。")
+        log_info("macOS / Linux 环境请使用全平台兼容命令：")
+        log_info("  1. 网页调试注入网关: wx-h5 proxy --port 8899")
+        log_info("  2. 独立浏览器沙箱: wx-h5 open \"https://目标网址\" --sandbox")
+        return
     run_cdp_engine(
         debug_port=debug_port,
         cdp_port=cdp_port,
@@ -276,6 +268,13 @@ def open_cmd(url, port, no_kill, sandbox, browser, ua):
         log_step("已指定 --sandbox 选项，切换为独立外部浏览器沙箱兼容模式...")
         launcher = BrowserLauncher(browser)
         launcher.launch(target_url=url, platform_ua=ua, open_devtools=True)
+        return
+
+    if sys.platform != "win32":
+        log_warn("当前系统非 Windows，微信内置内核直连模式目前仅适配 Windows 端微信 4.x。")
+        log_info("macOS / Linux 环境请使用独立沙箱模拟微信或代理注入网关：")
+        log_info("  1. 独立浏览器沙箱: wx-h5 open \"https://目标网址\" --sandbox")
+        log_info("  2. 透明代理注入网关: wx-h5 proxy --port 8899")
         return
 
     # 默认流程：调用 wechat_h5_devtools.injector.kernel_cdp 启动微信内核 CDP 服务
@@ -441,31 +440,6 @@ def targets_cmd(port, as_json):
             log_info("提示: 请先运行 'wx-h5 open' 或 'wx-h5 cdp' 启动微信内核调试网关。")
 
 
-@cli.command(name="eval", help="向指定的微信页面执行 JavaScript 脚本并同步获取返回值")
-@click.argument("target_id")
-@click.argument("script")
-@click.option("--port", "-p", default=62000, type=int, help="CDP 调试端口 (默认: 62000)")
-@click.option("--json", "as_json", is_flag=True, default=False, help="以纯 JSON 格式输出结果")
-def eval_cmd(target_id, script, port, as_json):
-    from .mcp.tools import execute_tool
-    res = execute_tool("wechat_evaluate_script", {"target_id": target_id, "script": script, "cdp_port": port})
-    if as_json:
-        click.echo(json.dumps(res, ensure_ascii=False, indent=2))
-    else:
-        if res.get("isError"):
-            log_error(f"脚本执行失败: {res.get('content', [{}])[0].get('text')}")
-        else:
-            log_info("脚本执行成功，返回值:")
-            click.echo(res.get("content", [{}])[0].get("text"))
-
-
-@cli.command(name="mcp", help="启动原生 Model Context Protocol (MCP) 服务，支持 AI 宿主直连")
-@click.option("--transport", "-t", default="stdio", type=click.Choice(["stdio"]), help="传输协议 (默认: stdio)")
-def mcp_cmd(transport):
-    from .mcp.server import run_stdio_server
-    run_stdio_server()
-
-
 @cli.command(name="gui", help="启动现代化桌面图形控制台")
 @click.option("--browser", is_flag=True, default=False, help="在系统默认浏览器中直接打开图形界面")
 def gui_cmd(browser):
@@ -475,16 +449,7 @@ def gui_cmd(browser):
         from .gui.app import launch_gui
         launch_gui(open_browser=browser)
     except Exception as e:
-        # 回退至源码开发目录示例
-        app_script = Path(__file__).resolve().parent.parent / "examples" / "supabase_gui" / "app.py"
-        if app_script.exists():
-            import subprocess
-            args = [sys.executable, str(app_script)]
-            if browser:
-                args.append("--browser")
-            subprocess.run(args)
-        else:
-            log_error(f"图形界面拉起失败: {e}。如需使用完整原生窗口，请运行: pip install \"wechat-h5-devtools[gui]\"")
+        log_error(f"图形界面拉起失败: {e}。如需使用完整原生窗口，请运行: pip install \"wechat-h5-devtools[gui]\"")
 
 
 @cli.command(name="article-devtools", help="【v1.1 最新】启动微信 4.x 公众号文章独立 DevTools 大屏审查守护中枢")

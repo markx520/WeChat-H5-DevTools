@@ -46,7 +46,9 @@ class SupabaseBridgeApi:
 
     def __init__(self):
         self.is_injected = False
-        self.proxy_active = True
+        self.proxy_active = False
+        self._proxy_instance = None
+        self._proxy_thread = None
         self._init_local_log()
 
     def _init_local_log(self):
@@ -84,59 +86,6 @@ class SupabaseBridgeApi:
                 "size_bytes": LOG_FILE.stat().st_size
             }
         return {"success": False, "content": "", "path": str(LOG_FILE), "lines_count": 0, "size_bytes": 0}
-
-    def get_auth_info(self):
-        """获取当前客户端 U验证 授权状态与硬件机器码"""
-        from wechat_h5_devtools.auth import auth_mgr
-        return auth_mgr.get_auth_info()
-
-    def login_account(self, account, password):
-        """使用账号密码通过 RSA 双向加密向 U验证 登录"""
-        from wechat_h5_devtools.auth import auth_mgr
-        res = auth_mgr.login_user(account, password)
-        if res.get("success"):
-            self.write_log("[AUTH]", f"用户 {account} 授权登录成功")
-        else:
-            self.write_log("[AUTH]", f"登录失败: {res.get('msg')}")
-        return res
-
-    def register_account(self, account, password):
-        """自主注册新账号并自动登录"""
-        from wechat_h5_devtools.auth import auth_mgr
-        res = auth_mgr.register_user(account, password)
-        if res.get("success"):
-            self.write_log("[AUTH]", f"用户 {account} 注册成功并自动登录")
-        else:
-            self.write_log("[AUTH]", f"注册失败: {res.get('msg')}")
-        return res
-
-    def modify_password(self, account, old_password, new_password):
-        """修改用户密码"""
-        from wechat_h5_devtools.auth import auth_mgr
-        res = auth_mgr.modify_password(account, old_password, new_password)
-        if res.get("success"):
-            self.write_log("[AUTH]", f"用户 {account} 密码修改成功")
-        else:
-            self.write_log("[AUTH]", f"修改密码失败: {res.get('msg')}")
-        return res
-
-    def recharge_card(self, card_key, account="", password=""):
-        """使用卡密为账号充值续期"""
-        from wechat_h5_devtools.auth import auth_mgr
-        res = auth_mgr.recharge_card(card_key, account=account, password=password)
-        if res.get("success"):
-            self.write_log("[AUTH]", f"卡密充值成功: {res.get('msg')}")
-        else:
-            self.write_log("[AUTH]", f"充值失败: {res.get('msg')}")
-        return res
-
-    def logout_account(self):
-        """退出当前授权登录状态"""
-        from wechat_h5_devtools.auth import auth_mgr
-        auth_mgr.logout()
-        self.write_log("[AUTH]", "已注销本地授权并退出登录")
-        return {"success": True, "msg": "已退出登录"}
-
 
     def get_log_file_info(self):
         """获取本地物理日志文件元数据"""
@@ -223,7 +172,7 @@ class SupabaseBridgeApi:
         """保存用户显式指定的微信路径至本地 settings.json 并进行有效性自适应验证"""
         path_str = (path_str or "").strip()
         import json
-        settings_file = Path("settings.json")
+        settings_file = WeChatFinder.get_writable_settings_path()
         cfg = {}
         if settings_file.is_file():
             try:
@@ -251,9 +200,13 @@ class SupabaseBridgeApi:
         }
 
     def inject_vconsole(self, target_url=""):
+        if not self.proxy_active:
+            proxy_res = self.toggle_proxy()
+            if not proxy_res.get("proxy_active"):
+                return {"success": False, "message": proxy_res.get("message", "代理服务未能启动")}
         self.is_injected = True
-        msg = "页面调试面板已激活"
-        self.write_log("[INFO]", "页面调试面板已激活")
+        msg = "页面调试注入网关已就绪 (127.0.0.1:8899)"
+        self.write_log("[INFO]", msg)
         return {
             "success": True,
             "message": msg,
@@ -261,242 +214,119 @@ class SupabaseBridgeApi:
         }
 
     def toggle_proxy(self):
-        self.proxy_active = not self.proxy_active
-        status_text = "已启用" if self.proxy_active else "已暂停"
-        msg = f"本地代理服务状态: {status_text}"
-        self.write_log("[INFO]", msg)
-        return {
-            "success": True,
-            "proxy_active": self.proxy_active,
-            "message": msg,
-            "timestamp": time.strftime("%H:%M:%S")
-        }
+        import threading
+        from wechat_h5_devtools.injector.proxy_injector import ProxyInjector
 
-    def run_ast_deobfuscator(self, target_dir=""):
-        display_dir = target_dir.strip() if target_dir and target_dir.strip() else "./output/sample_app"
-        self.write_log("[INFO]", f"代码解析完成: {display_dir}")
-        return {
-            "success": True,
-            "files_processed": 344,
-            "target_dir": display_dir,
-            "message": f"代码解析完成: {display_dir}",
-            "timestamp": time.strftime("%H:%M:%S")
-        }
-
-    def run_secret_audit(self, target_dir=""):
-        display_dir = target_dir.strip() if target_dir and target_dir.strip() else "./output/sample_app"
-        self.write_log("[INFO]", f"安全检查完成: {display_dir}")
-        return {
-            "success": True,
-            "critical_count": 1,
-            "high_count": 1,
-            "target_dir": display_dir,
-            "message": f"安全检查完成: {display_dir}",
-            "timestamp": time.strftime("%H:%M:%S")
-        }
-
-    def get_mcp_cli_data(self):
-        """获取智能体 MCP 互联与终端 CLI 的全量配置及命令数据"""
-        from wechat_h5_devtools.mcp.tools import TOOLS_SCHEMA
-        
-        mcp_cfg_path = Path.home() / ".gemini" / "config" / "mcp_config.json"
-        is_antigravity_active = False
-        if mcp_cfg_path.exists():
+        if not self.proxy_active:
             try:
-                with open(mcp_cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                    if "wechat-devtools" in cfg.get("mcpServers", {}):
-                        is_antigravity_active = True
-            except Exception:
-                pass
-
-        python_exe = sys.executable
-        proj_root = str(PROJECT_ROOT)
-
-        configs = {
-            "antigravity": json.dumps({
-                "mcpServers": {
-                    "wechat-devtools": {
-                        "command": "python",
-                        "args": ["-u", "-m", "wechat_h5_devtools.cli", "mcp"],
-                        "cwd": proj_root,
-                        "env": {"PYTHONIOENCODING": "utf-8"}
+                proxy = ProxyInjector(port=8899)
+                self._proxy_instance = proxy
+                th = threading.Thread(target=proxy.start_proxy, daemon=True)
+                th.start()
+                time.sleep(0.3)
+                if proxy.server is not None or th.is_alive():
+                    self._proxy_thread = th
+                    self.proxy_active = True
+                    msg = "本地代理服务已开启 (127.0.0.1:8899)"
+                    self.write_log("[INFO]", msg)
+                    return {
+                        "success": True,
+                        "proxy_active": True,
+                        "message": msg,
+                        "timestamp": time.strftime("%H:%M:%S")
                     }
+                self._proxy_instance = None
+                msg = "本地代理端口 8899 启动失败，请检查端口占用"
+                self.write_log("[WARN]", msg)
+                return {
+                    "success": False,
+                    "proxy_active": False,
+                    "message": msg,
+                    "timestamp": time.strftime("%H:%M:%S")
                 }
-            }, ensure_ascii=False, indent=2),
-            "cursor": json.dumps({
-                "mcpServers": {
-                    "wechat-devtools": {
-                        "command": python_exe,
-                        "args": ["-u", "-m", "wechat_h5_devtools.cli", "mcp"],
-                        "cwd": proj_root
-                    }
-                }
-            }, ensure_ascii=False, indent=2),
-            "claude": json.dumps({
-                "mcpServers": {
-                    "wechat-devtools": {
-                        "command": python_exe,
-                        "args": ["-u", "-m", "wechat_h5_devtools.cli", "mcp"],
-                        "cwd": proj_root
-                    }
-                }
-            }, ensure_ascii=False, indent=2),
-            "windsurf": json.dumps({
-                "mcpServers": {
-                    "wechat-devtools": {
-                        "command": python_exe,
-                        "args": ["-u", "-m", "wechat_h5_devtools.cli", "mcp"],
-                        "cwd": proj_root
-                    }
-                }
-            }, ensure_ascii=False, indent=2)
-        }
-
-        # 整理 8 大 MCP 工具 (大白话版)
-        tool_titles = {
-            "wechat_get_runtime_status": "看微信开没开",
-            "wechat_doctor": "微信环境体检",
-            "wechat_list_targets": "抓当前打开的网页",
-            "wechat_inspect_article": "弹窗看文章代码",
-            "wechat_evaluate_script": "往网页塞代码运行",
-            "wechat_static_scan": "扫网页所有后台接口",
-            "wechat_deobfuscate_code": "乱码代码变整齐",
-            "wechat_list_supported_versions": "查支持的微信版本"
-        }
-        tool_descs = {
-            "wechat_get_runtime_status": "一秒查出微信版本号和进程编号",
-            "wechat_doctor": "检查电脑微信、内核和浏览器配齐没",
-            "wechat_list_targets": "当前正在看的文章和网页全列出来",
-            "wechat_inspect_article": "微信打开文章自动弹出调试大窗口",
-            "wechat_evaluate_script": "远程在微信网页里执行一段 JS 脚本",
-            "wechat_static_scan": "把网页里的接口地址全找出来",
-            "wechat_deobfuscate_code": "把压缩打包成一团的代码自动排好",
-            "wechat_list_supported_versions": "看当前工具已经适配过的微信内核号"
-        }
-        tools_list = []
-        for t in TOOLS_SCHEMA:
-            t_name = t["name"]
-            tools_list.append({
-                "name": t_name,
-                "title": tool_titles.get(t_name, t_name),
-                "description": tool_descs.get(t_name, t["description"]),
-                "required_params": t.get("inputSchema", {}).get("required", [])
-            })
-
-        # 整理 CLI 核心命令 (大白话版)
-        cli_commands = [
-            {
-                "cmd": "wx-h5 doctor",
-                "desc": "给电脑开发环境做个全身体检，看有没有缺东西",
-                "tag": "环境体检"
-            },
-            {
-                "cmd": "wx-h5 status --json",
-                "desc": "查微信在不在运行，一秒拿到版本号",
-                "tag": "状态速查"
-            },
-            {
-                "cmd": "wx-h5 article --open",
-                "desc": "微信里只要点开文章，电脑立马弹出审查大屏",
-                "tag": "打开大屏"
-            },
-            {
-                "cmd": "wx-h5 targets --json",
-                "desc": "把当前微信打开的所有文章网页全列出来",
-                "tag": "网页清单"
-            },
-            {
-                "cmd": "wx-h5 mcp",
-                "desc": "在黑窗口启动服务，给 AI 助手直接连接调用",
-                "tag": "连到 AI"
-            }
-        ]
-
-        install_cmd = "pip install -e ." if (PROJECT_ROOT / "pyproject.toml").exists() else "pip install wechat-h5-devtools"
-
-        return {
-            "success": True,
-            "is_antigravity_active": is_antigravity_active,
-            "mcp_config_path": str(mcp_cfg_path),
-            "configs": configs,
-            "tools": tools_list,
-            "tools_count": len(tools_list),
-            "cli_commands": cli_commands,
-            "install_cmd": install_cmd,
-            "python_exe": python_exe
-        }
-
-    def run_mcp_tool_test(self, tool_name: str, args_json: str = "{}"):
-        """在 GUI 中直接执行指定的 MCP 工具并返回真实物理结果"""
-        from wechat_h5_devtools.mcp.tools import execute_tool
-        t0 = time.time()
-        try:
-            parsed_args = json.loads(args_json) if args_json else {}
-        except Exception:
-            parsed_args = {}
-
-        self.write_log("[MCP]", f"在图形界面触发工具试跑: {tool_name}")
-        res = execute_tool(tool_name, parsed_args)
-        duration_ms = round((time.time() - t0) * 1000, 2)
-        
-        is_error = res.get("isError", False)
-        output_text = res.get("content", [{}])[0].get("text", "{}")
-        
-        return {
-            "success": True,
-            "is_error": is_error,
-            "tool_name": tool_name,
-            "result_json": output_text,
-            "duration_ms": duration_ms
-        }
-
-    def apply_antigravity_mcp_config(self):
-        """一键将 wechat-devtools 注册至宿主机 Antigravity 全局 mcp_config.json 并生成 Schema"""
-        mcp_cfg_path = Path.home() / ".gemini" / "config" / "mcp_config.json"
-        antigravity_mcp_dir = Path.home() / ".gemini" / "antigravity" / "mcp" / "wechat-devtools"
-
-        try:
-            mcp_cfg_path.parent.mkdir(parents=True, exist_ok=True)
-            cfg = {}
-            if mcp_cfg_path.exists():
-                with open(mcp_cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-
-            servers = cfg.setdefault("mcpServers", {})
-            servers["wechat-devtools"] = {
-                "command": "python",
-                "args": ["-u", "-m", "wechat_h5_devtools.cli", "mcp"],
-                "cwd": str(PROJECT_ROOT),
-                "env": {"PYTHONIOENCODING": "utf-8"}
-            }
-
-            with open(mcp_cfg_path, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=2, ensure_ascii=False)
-
-            # 生成 Schema 目录
-            antigravity_mcp_dir.mkdir(parents=True, exist_ok=True)
-            from wechat_h5_devtools.mcp.tools import TOOLS_SCHEMA
-            for tool in TOOLS_SCHEMA:
-                tool_file = antigravity_mcp_dir / f"{tool['name']}.json"
-                with open(tool_file, "w", encoding="utf-8") as f:
-                    json.dump({
-                        "name": tool["name"],
-                        "description": tool["description"],
-                        "parameters": tool.get("inputSchema", {"type": "object", "properties": {}})
-                    }, f, ensure_ascii=False, indent=2)
-
-            self.write_log("[SUCCESS]", "已将 wechat-devtools 注册至 Antigravity 全局配置")
+            except Exception as e:
+                self._proxy_instance = None
+                msg = f"启动本地代理失败: {e}"
+                self.write_log("[ERROR]", msg)
+                return {"success": False, "proxy_active": False, "message": msg}
+        else:
+            if self._proxy_instance is not None:
+                try:
+                    self._proxy_instance.stop_proxy()
+                except Exception:
+                    pass
+                self._proxy_instance = None
+            self.proxy_active = False
+            self.is_injected = False
+            msg = "本地代理服务状态: 已暂停"
+            self.write_log("[INFO]", msg)
             return {
                 "success": True,
-                "message": f"成功注册至 Antigravity 2.17.0 (路径: {mcp_cfg_path})"
+                "proxy_active": False,
+                "message": msg,
+                "timestamp": time.strftime("%H:%M:%S")
+            }
+
+    def _resolve_gui_target_dir(self, target_dir: str) -> Path:
+        raw = (target_dir or "").strip() or "./output/sample_app"
+        p = Path(raw)
+        if not p.is_absolute():
+            cand = PROJECT_ROOT / p
+            if cand.exists():
+                return cand.resolve()
+        return p.resolve()
+
+    def run_ast_deobfuscator(self, target_dir=""):
+        try:
+            resolved = self._resolve_gui_target_dir(target_dir)
+            if not resolved.exists():
+                msg = f"目标目录不存在: {resolved}"
+                self.write_log("[WARN]", msg)
+                return {"success": False, "files_processed": 0, "target_dir": str(resolved), "message": msg}
+            from wechat_h5_devtools.extractor.deobfuscator import Deobfuscator
+            deobf = Deobfuscator(input_dir=str(resolved))
+            ok = deobf.deobfuscate()
+            js_count = len(list(deobf.output_dir.rglob("*.js"))) if deobf.output_dir.exists() else 0
+            msg = f"代码解析完成: {deobf.output_dir} (共生成 {js_count} 个文件)" if ok else "代码解析未完成，请确认已安装 Node.js 并运行 npm install"
+            self.write_log("[INFO]" if ok else "[WARN]", msg)
+            return {
+                "success": ok,
+                "files_processed": js_count,
+                "target_dir": str(deobf.output_dir),
+                "message": msg,
+                "timestamp": time.strftime("%H:%M:%S")
             }
         except Exception as e:
-            self.write_log("[ERROR]", f"注册 Antigravity 异常: {e}")
+            msg = f"代码解析异常: {e}"
+            self.write_log("[ERROR]", msg)
+            return {"success": False, "files_processed": 0, "message": msg}
+
+    def run_secret_audit(self, target_dir=""):
+        try:
+            resolved = self._resolve_gui_target_dir(target_dir)
+            if not resolved.exists():
+                msg = f"待扫描目录不存在: {resolved}"
+                self.write_log("[WARN]", msg)
+                return {"success": False, "critical_count": 0, "high_count": 0, "message": msg}
+            from wechat_h5_devtools.extractor.api_analyzer import APIAnalyzer
+            analyzer = APIAnalyzer(target_dir=str(resolved))
+            res = analyzer.analyze()
+            secrets_count = len(res.get("secrets", []))
+            apis_count = len(res.get("apis", []))
+            msg = f"安全检查完成: 发现 {apis_count} 个接口路由，{secrets_count} 处敏感配置线索"
+            self.write_log("[INFO]", msg)
             return {
-                "success": False,
-                "message": f"写入配置失败: {e}"
+                "success": True,
+                "critical_count": secrets_count,
+                "high_count": apis_count,
+                "target_dir": str(resolved),
+                "message": msg,
+                "timestamp": time.strftime("%H:%M:%S")
             }
+        except Exception as e:
+            msg = f"安全检查异常: {e}"
+            self.write_log("[ERROR]", msg)
+            return {"success": False, "critical_count": 0, "high_count": 0, "message": msg}
 
 def launch_gui(open_browser=False):
     if not INDEX_HTML.exists():
@@ -512,9 +342,10 @@ def launch_gui(open_browser=False):
         import webview
         print("[INFO] WeChat-H5-DevTools 客户端已就绪")
         api = SupabaseBridgeApi()
+        window_url = str(INDEX_HTML) if sys.platform == "win32" else INDEX_HTML.as_uri()
         window = webview.create_window(
             title="WeChat-H5-DevTools | Supabase Dark Emerald Edition",
-            url=str(INDEX_HTML),
+            url=window_url,
             js_api=api,
             width=1140,
             height=730,

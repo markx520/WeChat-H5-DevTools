@@ -63,3 +63,20 @@ Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
 ._*
+
+# 商业版与内部私有模块物理隔离区 (绝对禁止入库上云)
+wechat_h5_devtools/auth/
+wechat_h5_devtools/mcp/
+wechat_h5_devtools/injector/offset_cloud.py
+wechat_h5_devtools/resources/config/addresses.26134.json
+cli_entry.py
+*.spec
+scripts/build_double_pack_release.py
+config/
+records/
+scratch/
+backups/
+releases/
+WeChat-H5-DevTools-Pro/
+license.key
+settings.json

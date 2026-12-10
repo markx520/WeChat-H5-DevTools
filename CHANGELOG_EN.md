@@ -5,6 +5,15 @@ The format is aligned with standard semantic versioning and changelog convention
 
 ---
 
+## [1.2.2] - 2026-12-10
+
+1. **Pure Open-Source Experience**: Completely removed activation checks and registration modals, keeping all core debugging and source reconstruction tools ready out of the box.
+2. **Proxy Gateway Stability & Encoding Fixes**: Fixed `UnboundLocalError` in HTTP forwarding, added automatic gzip/deflate decompression, stripped blocking CSP headers, enabled instant port reuse, and added `/ca.crt` download.
+3. **Cross-Platform macOS Enhancements**: Added `.app` bundle and `Info.plist` version detection, macOS Chrome/Edge sandbox discovery, and friendly platform guidance on non-Windows hosts.
+4. **30x Faster Process Status Detection**: Optimized process scanning via two-phase filtering, cutting `status` runtime from over 15s down to ~0.5s.
+
+---
+
 ## [1.2.1] - 2026-10-25
 
 1. **Precision WeChat Main Process Resolution**: Enhanced process identification using parent-child topology and parameter filtering, eliminating injection failure in multi-process WeChat environments.

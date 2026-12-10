@@ -26,6 +26,13 @@ class ProcessHooker:
         enable_proxy: bool = True,
         proxy_port: int = 8899
     ) -> bool:
+        if sys.platform != "win32":
+            log_warn("微信内置渲染器内存级调试模式目前仅适配 Windows 端微信。")
+            log_info("在 macOS / Linux 下，推荐直接运行全平台兼容命令：")
+            log_info("  1. 启动网页注入网关: wx-h5 proxy --port 8899")
+            log_info("  2. 启动脱机模拟沙箱: wx-h5 open \"https://目标网址\" --sandbox")
+            return False
+
         if not frida:
             log_error("未检测到 frida 依赖，请先执行: pip install frida")
             return False

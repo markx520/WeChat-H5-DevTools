@@ -13,12 +13,6 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 if __name__ == "__main__":
-    try:
-        from wechat_h5_devtools.auth.security import enforce_anti_debug
-        enforce_anti_debug()
-    except Exception:
-        pass
-
     if len(sys.argv) == 1:
         # 用户无参数直接双击运行：默认拉起现代化桌面图形控制台
         from wechat_h5_devtools.gui.app import launch_gui

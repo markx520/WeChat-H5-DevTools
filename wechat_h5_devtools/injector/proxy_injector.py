@@ -5,12 +5,14 @@
 
 import ssl
 import gzip
+import zlib
+import re
 import datetime
 import http.server
 import socketserver
 import urllib.request
 from typing import Optional, Tuple, Dict
-from ..utils.logger import log_info, log_warn, log_step
+from ..utils.logger import log_info, log_warn, log_error, log_step
 
 import mimetypes
 import urllib.parse
@@ -195,6 +197,43 @@ VCONSOLE_INJECTION_SNIPPET = """
 class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
     override_dir: Optional[Path] = None
 
+    _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @classmethod
+    def _upstream_open(cls, req, timeout: int = 10):
+        """强制跳过系统代理直连上游，彻底杜绝将系统代理指向本网关时的无限递归死循环"""
+        return cls._DIRECT_OPENER.open(req, timeout=timeout)
+
+    @staticmethod
+    def _decode_body(data: bytes, content_encoding: str) -> bytes:
+        enc = (content_encoding or "").lower()
+        if "gzip" in enc or data[:2] == b"\x1f\x8b":
+            try:
+                return gzip.decompress(data)
+            except Exception:
+                return data
+        if "deflate" in enc:
+            try:
+                return zlib.decompress(data)
+            except Exception:
+                try:
+                    return zlib.decompress(data, -zlib.MAX_WBITS)
+                except Exception:
+                    return data
+        return data
+
+    @staticmethod
+    def _inject_vconsole(html_bytes: bytes) -> bytes:
+        m_head = re.search(br"<head\b[^>]*>", html_bytes, flags=re.IGNORECASE)
+        if m_head:
+            idx = m_head.end()
+            return html_bytes[:idx] + VCONSOLE_INJECTION_SNIPPET + html_bytes[idx:]
+        m_body = re.search(br"<body\b[^>]*>", html_bytes, flags=re.IGNORECASE)
+        if m_body:
+            idx = m_body.end()
+            return html_bytes[:idx] + VCONSOLE_INJECTION_SNIPPET + html_bytes[idx:]
+        return VCONSOLE_INJECTION_SNIPPET + html_bytes
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -226,6 +265,19 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
         return None
 
     def do_GET(self):
+        # 0. 提供根证书一键下载 (/ca.crt)
+        if self.path.split("?")[0] == "/ca.crt":
+            cert_mgr = CertificateManager.get_instance()
+            if cert_mgr.ca_cert_path.exists():
+                data = cert_mgr.ca_cert_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-x509-ca-cert")
+                self.send_header("Content-Disposition", "attachment; filename=wechat_h5_devtools_ca.crt")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
         # 1. 响应本地极速离线 vconsole.min.js (0ms 零外网依赖)
         if self.path.endswith("/__vconsole__.js") or self.path == "/__vconsole__.js":
             vconsole_path = Path(__file__).parent / "assets" / "vconsole.min.js"
@@ -303,7 +355,6 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
 
         # 3. 微信公众号推文一键中继与 vConsole 注入器 (/read?url=...)
         if self.path.startswith("/read?url=") or "/read?url=" in self.path:
-            import urllib.parse
             query = urllib.parse.urlsplit(self.path).query
             params = urllib.parse.parse_qs(query)
             target_url = params.get("url", [""])[0]
@@ -315,17 +366,13 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
                         "Accept-Language": "zh-CN,zh;q=0.9",
                     }
                     req = urllib.request.Request(target_url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=10) as resp:
+                    with self._upstream_open(req, timeout=10) as resp:
                         content_type = resp.headers.get("Content-Type", "text/html; charset=utf-8")
-                        data = resp.read()
+                        data = self._decode_body(resp.read(), resp.headers.get("Content-Encoding", ""))
 
                         # 自动注入 vConsole
-                        if b"<head>" in data:
-                            data = data.replace(b"<head>", b"<head>" + VCONSOLE_INJECTION_SNIPPET, 1)
-                        elif b"<body>" in data:
-                            data = data.replace(b"<body>", b"<body>" + VCONSOLE_INJECTION_SNIPPET, 1)
-                        else:
-                            data = VCONSOLE_INJECTION_SNIPPET + data
+                        if "text/html" in content_type.lower():
+                            data = self._inject_vconsole(data)
 
                         self.send_response(200)
                         self.send_header("Content-Type", content_type)
@@ -368,20 +415,17 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
         headers = {k: v for k, v in self.headers.items() if k.lower() not in ["host", "accept-encoding"]}
         try:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with self._upstream_open(req, timeout=10) as resp:
                 content_type = resp.headers.get("Content-Type", "")
-                data = resp.read()
+                data = self._decode_body(resp.read(), resp.headers.get("Content-Encoding", ""))
 
                 # 如果是 HTML 页面，自动注入 vConsole
-                if "text/html" in content_type:
-                    if b"<head>" in data:
-                        data = data.replace(b"<head>", b"<head>" + VCONSOLE_INJECTION_SNIPPET, 1)
-                    elif b"<body>" in data:
-                        data = data.replace(b"<body>", b"<body>" + VCONSOLE_INJECTION_SNIPPET, 1)
+                if "text/html" in content_type.lower():
+                    data = self._inject_vconsole(data)
 
                 self.send_response(resp.status)
                 for k, v in resp.headers.items():
-                    if k.lower() not in ["content-length", "content-encoding", "transfer-encoding"]:
+                    if k.lower() not in ("content-length", "content-encoding", "transfer-encoding", "content-security-policy", "content-security-policy-report-only"):
                         self.send_header(k, v)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -402,11 +446,16 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
 
     def do_CONNECT(self):
         """处理 HTTPS CONNECT 隧道请求 (支持微信公众号推文 TLS MITM 透明解密与全自动 vConsole 挂载)"""
-        import socket
-        import select
-
-        host, port_str = self.path.split(":")
-        port = int(port_str)
+        target = self.path.strip()
+        if ":" in target:
+            host, port_str = target.rsplit(":", 1)
+            try:
+                port = int(port_str)
+            except ValueError:
+                host, port = target, 443
+        else:
+            host, port = target, 443
+        host = host.strip("[]")
 
         if HAS_CRYPTO and self._is_mitm_target(host):
             self._handle_mitm(host, port)
@@ -496,31 +545,18 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
                 req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) NetType/WIFI WindowsWechat(0x63090a13) XWEB/25510"
 
             req = urllib.request.Request(upstream_url, data=post_body, headers=req_headers, method=method)
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp_body = resp.read()
+            with self._upstream_open(req, timeout=15) as resp:
+                resp_body = self._decode_body(resp.read(), resp.headers.get("Content-Encoding", ""))
                 content_type = resp.headers.get("Content-Type", "")
-                content_encoding = resp.headers.get("Content-Encoding", "").lower()
-
-                # 如果有 gzip，先解压
-                if "gzip" in content_encoding:
-                    try:
-                        resp_body = gzip.decompress(resp_body)
-                    except Exception:
-                        pass
 
                 # 自动无感注入 vConsole
-                if "text/html" in content_type:
-                    if b"<head>" in resp_body:
-                        resp_body = resp_body.replace(b"<head>", b"<head>" + VCONSOLE_INJECTION_SNIPPET, 1)
-                    elif b"<body>" in resp_body:
-                        resp_body = resp_body.replace(b"<body>", b"<body>" + VCONSOLE_INJECTION_SNIPPET, 1)
-                    else:
-                        resp_body = VCONSOLE_INJECTION_SNIPPET + resp_body
+                if "text/html" in content_type.lower():
+                    resp_body = self._inject_vconsole(resp_body)
                     log_info(f"[PASS] [微信公众号推文自动注入成功] {upstream_url} (已自动挂载 vConsole)")
 
                 wfile.write(f"HTTP/1.1 {resp.status} OK\r\n".encode("ascii"))
                 for k, v in resp.headers.items():
-                    if k.lower() not in ["content-length", "content-encoding", "transfer-encoding"]:
+                    if k.lower() not in ("content-length", "content-encoding", "transfer-encoding", "content-security-policy", "content-security-policy-report-only"):
                         wfile.write(f"{k}: {v}\r\n".encode("iso-8859-1"))
                 wfile.write(f"Content-Length: {len(resp_body)}\r\n\r\n".encode("ascii"))
                 wfile.write(resp_body)
@@ -542,7 +578,7 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
         headers = {k: v for k, v in self.headers.items() if k.lower() not in ["host", "accept-encoding"]}
         try:
             req = urllib.request.Request(url, data=post_body, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with self._upstream_open(req, timeout=10) as resp:
                 data = resp.read()
                 self.send_response(resp.status)
                 for k, v in resp.headers.items():
@@ -553,6 +589,11 @@ class ProxyHTTPHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(data)
         except Exception as e:
             self.send_error(502, f"Proxy POST Error: {e}")
+
+class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
 
 class ProxyInjector:
     def __init__(self, port: int = 8899, override_dir: Optional[str] = None):
@@ -566,18 +607,22 @@ class ProxyInjector:
         if self.override_dir:
             log_step(f"[PASS] [Local Overrides 模式已激活] 正在监听并映射本地目录: [bold cyan]{self.override_dir}[/bold cyan]")
             log_info("当线上 H5 网页请求 JS/CSS/HTML 时，同名文件将直接被本地文件无感替换！")
-        
+
         log_step(f"正在启动代理网关服务: 127.0.0.1:{self.port}...")
-        with socketserver.ThreadingTCPServer(("127.0.0.1", self.port), ProxyHTTPHandler) as httpd:
-            self.server = httpd
-            log_info(f"代理网关已就绪！监听地址: http://127.0.0.1:{self.port}")
-            log_info("提示: 将浏览器或微信代理设置为该端口，打开任意 H5 页面都会自动注入调试器与本地替换！")
-            try:
-                httpd.serve_forever()
-            except KeyboardInterrupt:
-                log_warn("代理服务已停止。")
-            finally:
-                self.server = None
+        try:
+            with ReusableThreadingTCPServer(("127.0.0.1", self.port), ProxyHTTPHandler) as httpd:
+                self.server = httpd
+                log_info(f"代理网关已就绪！监听地址: http://127.0.0.1:{self.port}")
+                log_info(f"根证书下载: http://127.0.0.1:{self.port}/ca.crt")
+                log_info("提示: 将浏览器或微信代理设置为该端口，打开任意 H5 页面都会自动注入调试器与本地替换！")
+                try:
+                    httpd.serve_forever()
+                except KeyboardInterrupt:
+                    log_warn("代理服务已停止。")
+                finally:
+                    self.server = None
+        except OSError as e:
+            log_error(f"代理端口 {self.port} 启动失败 ({e})。请检查是否已有相同代理在运行，或使用 --port 指定其他端口 (如: wx-h5 proxy --port 8999)。")
 
     def stop_proxy(self):
         """优雅关闭代理服务器并释放端口"""

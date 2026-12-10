@@ -223,7 +223,7 @@ Join the **WeChat-H5-DevTools Community** to exchange web debugging techniques, 
 
 <br>
 
-> ** Note**: Scan via WeChat to join. If the QR code is expired, add WeChat ID **`Sleep_Plan`** with the note *"DevTools"* to be invited.
+Note: Group QR codes expire automatically every 7 days. If scanning fails, add WeChat ID **`Sleep_Plan`** with the note *"DevTools"* to be invited directly.
 
 </div>
 
